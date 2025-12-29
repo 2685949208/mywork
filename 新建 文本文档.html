@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>星空互动 - 浪漫版</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            /* 使用真实的银河背景图 */
+            background-image: url('https://images.unsplash.com/photo-1506318137071-a8bcbf6755dd?q=80&w=2070&auto=format&fit=crop'); 
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
+            font-family: 'Arial', sans-serif;
+        }
+
+        /* 加一层半透明遮罩，防止背景太亮影响粒子显示 */
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.4); 
+            z-index: 0;
+        }
+
+        #input_video { display: none; }
+
+        #canvas_output {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #video_container {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) scale(0);
+            width: 80%;
+            max-width: 800px;
+            aspect-ratio: 16/9;
+            z-index: 2;
+            transition: transform 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.8s;
+            box-shadow: 0 0 80px rgba(100, 149, 237, 0.5); /* 蓝色光晕更配星空 */
+            border-radius: 15px;
+            overflow: hidden;
+            background: black;
+            opacity: 0;
+        }
+
+        #video_container.active {
+            transform: translate(-50%, -50%) scale(1);
+            opacity: 1;
+        }
+
+        video { width: 100%; height: 100%; object-fit: cover; }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: rgba(255, 255, 255, 0.8);
+            font-size: 18px;
+            z-index: 10;
+            pointer-events: none;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="overlay"></div>
+    <div id="loading">Initialize Star Engine...</div>
+
+    <video id="input_video"></video>
+    <canvas id="canvas_output"></canvas>
+
+    <div id="video_container">
+        <video id="surprise_video" controls playsinline>
+            <source src="https://media.w3.org/2010/05/sintel/trailer.mp4" type="video/mp4">
+        </video>
+    </div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('canvas_output');
+    const canvasCtx = canvasElement.getContext('2d', { alpha: true }); // 优化透明度处理
+    const videoContainer = document.getElementById('video_container');
+    const surpriseVideo = document.getElementById('surprise_video');
+    const loadingText = document.getElementById('loading');
+
+    let particles = [];
+    const particleCount = 800; // 降低数量以提升性能 (原1200)
+    let targetText = ""; 
+    let isVideoPlaying = false;
+
+    // --- 性能优化核心：限制渲染分辨率 ---
+    function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        // 限制最大渲染宽度为 1920，防止在 4K 屏上卡顿
+        const maxWidth = 1920;
+        const scale = Math.min(1, maxWidth / window.innerWidth);
+        
+        canvasElement.width = window.innerWidth * scale * dpr;
+        canvasElement.height = window.innerHeight * scale * dpr;
+        
+        // CSS 保持全屏
+        canvasElement.style.width = "100%";
+        canvasElement.style.height = "100%";
+        
+        canvasCtx.scale(scale * dpr, scale * dpr);
+        initParticles(); 
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    // --- 粒子系统 ---
+    class Particle {
+        constructor() {
+            // 初始位置随机分布
+            this.x = Math.random() * window.innerWidth;
+            this.y = Math.random() * window.innerHeight;
+            this.vx = (Math.random() - 0.5) * 1.5; // 稍微降低速度
+            this.vy = (Math.random() - 0.5) * 1.5;
+            this.size = Math.random() * 2 + 0.5; // 星星通常比较小
+            
+            // 星空配色：亮白、微蓝、微紫
+            const colors = ['#FFFFFF', '#E0F6FF', '#E6E6FA', '#FFFACD']; 
+            this.color = colors[Math.floor(Math.random() * colors.length)];
+            
+            this.targetX = null;
+            this.targetY = null;
+        }
+
+        update() {
+            if (this.targetX !== null && this.targetY !== null) {
+                // 聚拢模式
+                const dx = this.targetX - this.x;
+                const dy = this.targetY - this.y;
+                this.x += dx * 0.08;
+                this.y += dy * 0.08;
+            } else {
+                // 漂浮模式
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // 简单的边界环绕，让星星看起来源源不断
+                if (this.x < 0) this.x = window.innerWidth;
+                if (this.x > window.innerWidth) this.x = 0;
+                if (this.y < 0) this.y = window.innerHeight;
+                if (this.y > window.innerHeight) this.y = 0;
+            }
+        }
+
+        draw() {
+            canvasCtx.beginPath();
+            canvasCtx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+            canvasCtx.fillStyle = this.color;
+            // 只有聚拢时才开启阴影，平时关闭以提升性能
+            if (this.targetX !== null) {
+                canvasCtx.shadowBlur = 5;
+                canvasCtx.shadowColor = this.color;
+            } else {
+                canvasCtx.shadowBlur = 0;
+            }
+            canvasCtx.fill();
+        }
+    }
+
+    function initParticles() {
+        particles = [];
+        for (let i = 0; i < particleCount; i++) {
+            particles.push(new Particle());
+        }
+    }
+
+    // 优化后的文字计算逻辑
+    function calculateTextPositions(text) {
+        if (!text) {
+            particles.forEach(p => { p.targetX = null; p.targetY = null; });
+            return;
+        }
+
+        const tmpCanvas = document.createElement('canvas');
+        const tmpCtx = tmpCanvas.getContext('2d');
+        // 使用较小的画布来分析文字，大幅减少循环次数
+        tmpCanvas.width = 600; 
+        tmpCanvas.height = 400;
+
+        tmpCtx.font = "bold 300px serif"; // 使用衬线体更罗曼蒂克
+        tmpCtx.fillStyle = "white";
+        tmpCtx.textAlign = "center";
+        tmpCtx.textBaseline = "middle";
+        tmpCtx.fillText(text, tmpCanvas.width / 2, tmpCanvas.height / 2);
+
+        const imageData = tmpCtx.getImageData(0, 0, tmpCanvas.width, tmpCanvas.height).data;
+        const validPositions = [];
+        
+        // 采样密度
+        const step = 4; 
+        for (let y = 0; y < tmpCanvas.height; y += step) {
+            for (let x = 0; x < tmpCanvas.width; x += step) {
+                if (imageData[(y * tmpCanvas.width + x) * 4] > 128) {
+                    // 将坐标映射回主屏幕尺寸
+                    validPositions.push({
+                        x: (x / tmpCanvas.width) * window.innerWidth,
+                        y: (y / tmpCanvas.height) * window.innerHeight
+                    });
+                }
+            }
+        }
+
+        particles.forEach((p, i) => {
+            if (i < validPositions.length) {
+                // 随机分配目标点，避免排队效果，更像烟花
+                const target = validPositions[i % validPositions.length];
+                p.targetX = target.x;
+                p.targetY = target.y;
+            } else {
+                p.targetX = null;
+                p.targetY = null;
+            }
+        });
+    }
+
+    function animate() {
+        if (isVideoPlaying) return; 
+
+        canvasCtx.clearRect(0, 0, window.innerWidth, window.innerHeight); // 完全清除，使用背景图
+
+        particles.forEach(p => {
+            p.update();
+            p.draw();
+        });
+
+        requestAnimationFrame(animate);
+    }
+
+    // --- 视频与手势逻辑 ---
+
+    function playVideo() {
+        if (isVideoPlaying) return;
+        isVideoPlaying = true;
+        
+        videoContainer.classList.add('active');
+        surpriseVideo.currentTime = 0;
+        surpriseVideo.play();
+        surpriseVideo.onended = stopVideo;
+    }
+
+    function stopVideo() {
+        isVideoPlaying = false;
+        videoContainer.classList.remove('active');
+        surpriseVideo.pause();
+        targetText = "";
+        calculateTextPositions("");
+        animate();
+    }
+
+    // 计算手指数逻辑 (保持不变)
+    function countFingers(landmarks) {
+        let count = 0;
+        const tips = [8, 12, 16, 20];
+        const pips = [6, 10, 14, 18];
+
+        for (let i = 0; i < 4; i++) {
+            if (landmarks[tips[i]].y < landmarks[pips[i]].y) count++;
+        }
+
+        // 握拳判断优化：手指全部弯曲
+        let isFist = (count === 0);
+        
+        // 额外检查拇指，如果拇指伸得很直可能不是握拳
+        // 这里简化：如果四指都收起来了，就算握拳
+        if (isFist) return 'fist';
+
+        return count;
+    }
+
+    // 性能优化版 MediaPipe 配置
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0, // 降低模型复杂度，从 1 改为 0 (Lite模型)，大幅提升速度
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.6
+    });
+
+    hands.onResults(onResults);
+
+    let lastGesture = "";
+    let stableFrameCount = 0;
+
+    function onResults(results) {
+        if (loadingText.style.display !== 'none') loadingText.style.display = 'none';
+        if (isVideoPlaying) return;
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const result = countFingers(results.multiHandLandmarks[0]);
+            
+            if (result === lastGesture) {
+                stableFrameCount++;
+            } else {
+                stableFrameCount = 0;
+                lastGesture = result;
+            }
+
+            // 防抖阈值
+            if (stableFrameCount > 8) {
+                if (result === 'fist') {
+                    playVideo();
+                } else if ([1, 2, 3].includes(result)) {
+                    const strRes = result.toString();
+                    if (targetText !== strRes) {
+                        targetText = strRes;
+                        calculateTextPositions(strRes);
+                    }
+                } else {
+                    if (targetText !== "") {
+                        targetText = "";
+                        calculateTextPositions("");
+                    }
+                }
+            }
+        }
+    }
+
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            if (!isVideoPlaying) await hands.send({image: videoElement});
+        },
+        width: 640, // 降低摄像头处理分辨率，不影响显示，但提升检测速度
+        height: 480
+    });
+    
+    resizeCanvas(); // 初始化尺寸
+    animate();
+    camera.start();
+
+</script>
+</body>
+</html>
